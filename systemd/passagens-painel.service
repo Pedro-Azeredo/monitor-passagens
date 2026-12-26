@@ -1,0 +1,16 @@
+[Unit]
+Description=Painel de passagens
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=%h/.local/opt/passagens
+EnvironmentFile=%h/.config/passagens/painel.env
+ExecStart=%h/.local/opt/passagens/venv/bin/python -m passagens web
+# No boot o Tailscale pode demorar a ter IP: tenta de novo até conseguir
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

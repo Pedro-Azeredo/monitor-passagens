@@ -1,0 +1,11 @@
+[Unit]
+Description=Busca de preços de passagens
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/opt/passagens
+ExecStart=%h/.local/opt/passagens/venv/bin/python -m passagens buscar
+TimeoutStartSec=45min
+NoNewPrivileges=yes
+UMask=0077

@@ -1,0 +1,10 @@
+[Unit]
+Description=Atualiza o monitor de passagens pelo GitHub
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/opt/passagens/atualizar.sh
+TimeoutStartSec=45min
+NoNewPrivileges=yes
+UMask=0077

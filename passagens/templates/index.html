@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Passagens</title>
+<link rel="icon" href="/static/icone.svg">
+<link rel="stylesheet" href="/static/painel.css">
+</head>
+<body>
+<header class="placa">
+  <div class="largura">
+    <div class="placa-topo">
+      <h1>Passagens</h1>
+      <div class="placa-acao">
+        <p id="situacao" role="status"></p>
+        <button id="buscar" class="escuro">Buscar agora</button>
+      </div>
+    </div>
+    <nav aria-label="Seções">
+      <a href="#precos">Preços</a><a href="#lugares">Origens e destinos</a><a href="#regras">Regras</a><a href="#avisos">Avisos enviados</a>
+    </nav>
+  </div>
+</header>
+<main class="largura">
+  <div id="alertas"></div>
+  <section id="sec-precos"><h2 class="so-leitor">Preços</h2><div id="quadro"></div></section>
+  <section id="sec-lugares" hidden>
+    <h2>De onde você sai</h2>
+    <div id="origens" class="fichas"></div>
+    <h2>Para onde quer ir</h2>
+    <p class="apoio" id="cobertura"></p>
+    <div id="paises"></div>
+    <label class="campo-linha">Adicionar país <select id="novo-pais"></select></label>
+  </section>
+  <section id="sec-regras" hidden><form id="form-regras" novalidate></form></section>
+  <section id="sec-avisos" hidden><h2>Preços que geraram aviso</h2><div id="lista-avisos" class="lista"></div><h2>Promoções publicadas em blogs</h2><div id="lista-blogs" class="lista"></div></section>
+</main>
+<div id="recado" role="status" aria-live="polite"></div>
+<noscript>O painel precisa de JavaScript.</noscript>
+<script src="/static/painel.js"></script>
+</body>
+</html>
