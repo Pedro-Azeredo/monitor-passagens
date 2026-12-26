@@ -1,7 +1,7 @@
 "use strict";
 const $ = s => document.querySelector(s);
 const MES = ["jan","fev","mar","abr","mai","jun","jul","ago","set","out","nov","dez"];
-const reais = v => "R$ " + Math.round(v).toLocaleString("pt-BR");
+const reais = v => "R$\u00a0" + Math.round(v).toLocaleString("pt-BR");
 const data = iso => { const [a, m, d] = iso.slice(0, 10).split("-"); return `${+d} ${MES[m - 1]}`; };
 const comAno = iso => `${data(iso)} ${iso.slice(0, 4)}`;
 const hojeISO = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
@@ -59,71 +59,114 @@ function alertas() {
     if (s.ultima && s.ultima.situacao === "erro") lista.push(["A última busca falhou", s.ultima.resumo]);
     for (const f of s.falhas) lista.push([`${f.fonte} com problema`, f.erro]);
   }
-  $("#alertas").replaceChildren(...lista.map(([t, x]) => el("div", { className: "faixa-aviso" }, el("strong", { textContent: t }), x)));
+  $("#alertas").replaceChildren(...lista.map(([t, x]) => el("div", { className: "recado-topo" + (/problema|falhou/.test(t) ? " erro-topo" : "") }, el("strong", { textContent: t }), x)));
 }
 
 // ---------- preços ----------
 const chave = p => [p.origem, p.destino, p.ida, p.volta].join("|");
+const horas = m => `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`;
+const escalas = n => n == null ? null : n === 0 ? "direto" : `${n} escala${n > 1 ? "s" : ""}`;
+const doRio = o => o.cidade === "Rio de Janeiro" ? "do Rio" : `de ${o.cidade}`;
+const bandeira = (b, nome) => el("img", { className: "bandeira", src: `/static/bandeiras/${b}.svg`, alt: nome, title: nome });
+function pintar(n, cor) { n.style.setProperty("--cor", cor); return n; }
+
 function quadro() {
   const ativas = E.origens.filter(o => o.ativo), q = $("#quadro");
-  if (!ativas.length || !E.rotas.length) { q.replaceChildren(el("p", { className: "nada" }, "Nenhuma rota ligada. ", el("a", { href: "#lugares", textContent: "Escolha origens e destinos" }), " para começar.")); return; }
+  if (!ativas.length || !E.rotas.length) { q.replaceChildren(el("div", { className: "lista" }, el("p", { className: "nada" }, "Nenhuma rota ligada. ", el("a", { href: "#lugares", textContent: "Escolha origens e destinos" }), " para começar."))); return; }
   q.style.setProperty("--n", ativas.length);
-  const linhas = [el("div", { className: "linha cabeca" }, el("span", { textContent: "Destino" }), ...ativas.map(o => el("span", { textContent: `Saindo de ${o.cidade}` })))];
-  for (const r of E.rotas) {
-    const of = ativas.map(o => r.ofertas[o.codigo]), menor = Math.min(...of.filter(Boolean).map(p => p.total));
-    linhas.push(el("div", { className: "linha" },
-      el("div", { className: "lugar" }, el("span", { className: "codigo", textContent: r.destino.codigo }),
-        el("div", {}, el("b", { textContent: r.destino.cidade }), el("small", { textContent: r.destino.pais }))),
-      ...ativas.map((o, i) => oferta(o, of[i], of.filter(Boolean).length > 1 && of[i] && of[i].total === menor))));
-    const p = of.find(x => x && chave(x) === aberto);
-    if (p) linhas.push(detalhe(p, r.destino, ativas.find(o => o.codigo === p.origem)));
-  }
-  q.replaceChildren(...linhas);
+  const paises = new Map();
+  for (const r of E.rotas) paises.set(r.destino.pais, [...(paises.get(r.destino.pais) || []), r]);
+  q.replaceChildren(...[...paises].map(([pais, rotas]) => pintar(el("div", { className: "grupo-pais" },
+    el("div", { className: "grade grupo-topo" }, el("h2", { textContent: pais }), ...ativas.map(o => el("span", { textContent: `Saindo ${doRio(o)}` }))),
+    ...rotas.map(r => cartao(r, ativas))), rotas[0].destino.cor)));
 }
+function cartao(r, ativas) {
+  const of = ativas.map(o => r.ofertas[o.codigo]), com = of.filter(Boolean), menor = Math.min(...com.map(p => p.total));
+  const c = el("div", { className: "rota grade" },
+    el("div", { className: "lugar" }, el("span", { className: "codigo", textContent: r.destino.codigo }),
+      el("div", {}, el("b", { textContent: r.destino.cidade }), bandeira(r.destino.bandeira, r.destino.pais))),
+    ...ativas.map((o, i) => oferta(o, of[i], com.length > 1 && of[i]?.total === menor)));
+  const p = com.find(x => chave(x) === aberto);
+  if (p) c.append(detalhe(p, r.destino, ativas.find(o => o.codigo === p.origem)));
+  return c;
+}
+// Fechado, só o que decide o clique: preço, datas, tempo e se há mala.
 function oferta(o, p, vence) {
-  const de = el("span", { className: "de", textContent: `Saindo de ${o.cidade}` });
+  const de = el("span", { className: "de", textContent: `Saindo ${doRio(o)}` });
   if (!p) return el("div", { className: "oferta vazia" }, el("div", {}, de, "Sem preço ainda"));
-  let selo = null;
-  if (p.bom) selo = el("span", { className: "selo", textContent: p.dif < 0 ? `${-p.dif}% abaixo do comum` : "Preço bom" });
-  else if (p.confirmar) selo = "a confirmar";
-  const t = p.terra;
+  const tempo = p.minutos ? horas(p.minutos) : p.minutos_rota ? `a partir de ${horas(p.minutos_rota)}` : null;
+  const voo = [tempo, escalas(p.escalas), p.bagagem].filter(Boolean).join(", ");
   return el("button", { type: "button", className: "oferta", "aria-expanded": chave(p) === aberto,
-      onclick: () => { aberto = aberto === chave(p) ? null : chave(p); quadro(); } },
-    de, el("span", { className: "valor" }, el("b", { textContent: reais(p.preco) }), selo),
+      onclick: () => { aberto = aberto === chave(p) ? null : chave(p); quadro(); } }, de,
+    el("span", { className: "valor" }, el("b", { textContent: reais(p.preco) }),
+      p.bom && el("span", { className: "selo", textContent: p.dif < 0 ? `${-p.dif}% abaixo` : "preço bom" }),
+      vence && el("span", { className: "selo neutro", textContent: "menor total" }),
+      p.confirmar && "a confirmar"),
     el("span", { textContent: `${data(p.ida)} a ${data(p.volta)}, ${p.dias} dias` }),
-    t && el("br"), t && el("span", { className: vence ? "menor" : "", textContent: `${reais(p.total)} com ${t.onibus != null ? "o ônibus" : "o voo"} até ${t.para === "SAO" ? "São Paulo" : "o Rio"}` }),
-    vence && el("br"), vence && el("span", { className: "menor", textContent: "Melhor opção no total" }));
+    voo && el("span", { textContent: voo }),
+    p.terra && el("span", { textContent: `${reais(p.total)} com ${p.terra.onibus != null ? "o ônibus" : "o voo"} até ${ate(p.terra)}` }));
 }
+const ate = t => t.para === "SAO" ? "São Paulo" : "o Rio";
 function detalhe(p, d, o) {
-  const cx = el("div", { className: "detalhe" }, el("p", { textContent: "Carregando histórico…" }));
+  const cx = el("div", { className: "detalhe" }, el("p", { textContent: "Carregando…" }));
   pedir("/api/passagem?" + new URLSearchParams({ origem: p.origem, destino: p.destino, ida: p.ida, volta: p.volta }))
     .then(x => montarDetalhe(cx, p, d, o, x)).catch(e => cx.replaceChildren(el("p", { textContent: e.message })));
   return cx;
 }
+function hora(t) { return t ? t.slice(11, 16) : ""; }
+function diaSemana(iso) { return new Date(iso.slice(0, 10) + "T12:00Z").toLocaleDateString("pt-BR", { weekday: "short", timeZone: "UTC" }).replace(".", ""); }
+function perna(v, iso, falta) {
+  if (!v) return el("dd", {}, `${diaSemana(iso)}, ${data(iso)}`, el("small", { textContent: falta }));
+  const outroDia = v.chega && v.sai && v.chega.slice(0, 10) !== v.sai.slice(0, 10) ? ` do dia ${+v.chega.slice(8, 10)}` : "";
+  const paradas = v.escalas.map(e => `${horas(e.minutos || 0)} em ${e.codigo || e.onde}${e.noite ? " (de noite)" : ""}`);
+  return el("dd", {}, `${diaSemana(iso)}, ${data(iso)}, sai ${hora(v.sai)} e chega ${hora(v.chega)}${outroDia}`,
+    el("small", { textContent: [v.minutos && horas(v.minutos), escalas(v.escalas.length)].filter(Boolean).join(", ") + (paradas.length ? `: ${paradas.join(", ")}` : "") }),
+    el("small", { textContent: v.voos.join(", ") }));
+}
 function montarDetalhe(cx, p, d, o, x) {
-  const corte = maisDias(hojeISO(), -dias), serie = x[modo].filter(s => s[0] >= corte);
+  const corte = maisDias(hojeISO(), -dias), serie = x[modo].filter(s => s[0] >= corte), det = x.detalhes;
   const botao = (txt, on, fn) => el("button", { type: "button", textContent: txt, "aria-pressed": on, onclick: () => { fn(); montarDetalhe(cx, p, d, o, x); } });
-  const t = p.terra;
+  const [principal, ...outros] = x.links, saldo = E.situacao.saldo;
+  const conferir = el("button", { type: "button", className: "botao leve", textContent: det ? "Conferir de novo" : "Conferir voo e bagagem",
+    onclick: async () => {
+      conferir.disabled = true; conferir.textContent = "Consultando o Google…";
+      try {
+        const r = await pedir("/api/conferir", { origem: p.origem, destino: p.destino, ida: p.ida, volta: p.volta });
+        recado(r.resultado === "ok" ? "Passagem conferida agora no Google." : "Essa passagem não está mais à venda. Ela saiu da lista.");
+      } catch (e) { recado(e.message); }
+      await carregar();
+    } });
+  const falta = p.confirmar || !det ? "Horários aparecem ao conferir" : "Sem horário informado";
   cx.replaceChildren(
-    el("div", { className: "detalhe-topo" },
-      el("div", {}, el("h3", { textContent: `${o.cidade} para ${d.cidade}, ${comAno(p.ida)} a ${comAno(p.volta)}` }), x.voo && el("p", { textContent: x.voo })),
-      el("div", {},
-        el("span", { className: "grupo" }, botao("15 dias", dias === 15, () => dias = 15), botao("30 dias", dias === 30, () => dias = 30)),
-        el("span", { className: "grupo" }, botao("Esta passagem", modo === "passagem", () => modo = "passagem"), botao("Melhor da rota", modo === "rota", () => modo = "rota")))),
-    serie.length < 2 ? el("p", { textContent: modo === "passagem" ? "Ainda há só um dia de histórico destas datas. Veja “Melhor da rota” enquanto isso." : "O histórico da rota começa a aparecer a partir da segunda busca." })
+    el("h3", { textContent: `${o.cidade} para ${d.cidade}, ${comAno(p.ida)} a ${comAno(p.volta)}` }),
+    el("p", { textContent: [x.voo, p.confirmar ? "Preço visto por outras pessoas nos últimos dias, ainda não confirmado." : null].filter(Boolean).join(". ") }),
+    el("div", { className: "acoes" },
+      el("a", { className: "botao", href: principal[1], target: "_blank", rel: "noreferrer", textContent: `Ver passagem no ${principal[0]}` }), conferir,
+      el("small", { textContent: det ? `Conferida ${quando(det.visto)}` : `Usa até 3 consultas${saldo != null ? ` das ${saldo} que restam no mês` : ""}` })),
+    el("dl", { className: "fatos" },
+      el("div", {}, el("dt", { textContent: "Ida" }), perna(det?.ida, p.ida, falta)),
+      el("div", {}, el("dt", { textContent: "Volta" }), perna(det?.volta, p.volta, falta)),
+      el("div", {}, el("dt", { textContent: "Bagagem" }), det?.bagagem?.length ? el("dd", {}, det.bagagem[0], ...det.bagagem.slice(1).map(b => el("small", { textContent: b })))
+        : el("dd", {}, "Não informada", el("small", { textContent: "Veja no site antes de comprar" }))),
+      x.terra && el("div", {}, el("dt", { textContent: `Ida e volta até ${ate(x.terra)}` }), trecho(x.terra))),
+    det?.vendedores?.length ? el("div", {}, el("h4", { textContent: "Quem vende" }), el("table", {}, el("tbody", {}, ...det.vendedores.map(v => el("tr", {},
+      el("td", {}, v.nome, el("small", { textContent: [v.cia ? "companhia aérea" : "agência", v.tarifa, ...v.bagagem].filter(Boolean).join(", ") })), el("td", { textContent: reais(v.preco) })))))) : null,
+    el("div", { className: "grafico-topo" }, el("h4", { textContent: "Histórico do preço" }), el("div", {},
+      el("span", { className: "grupo" }, botao("15 dias", dias === 15, () => dias = 15), botao("30 dias", dias === 30, () => dias = 30)),
+      el("span", { className: "grupo" }, botao("Esta passagem", modo === "passagem", () => modo = "passagem"), botao("Melhor da rota", modo === "rota", () => modo = "rota")))),
+    serie.length < 2 ? el("p", { className: "apoio", textContent: modo === "passagem" ? "Ainda há só um dia de histórico destas datas. Ao conferir, o Google traz os dias anteriores." : "O histórico da rota aparece a partir do segundo dia de busca." })
       : grafico(serie, modo === "passagem" ? x.faixa : null),
     x.motivos.length ? el("p", {}, el("b", { textContent: "Por que é bom: " }), x.motivos.join("; ") + ".") : null,
-    t && el("p", { textContent: trecho(t) }),
-    el("div", { className: "links" }, ...x.links.map(([n, u]) => el("a", { href: u, target: "_blank", rel: "noreferrer", textContent: n }))),
     serie.length > 1 ? el("details", {}, el("summary", { textContent: "Ver os preços em tabela" }),
       el("table", {}, el("thead", {}, el("tr", {}, el("th", { textContent: "Dia" }), el("th", { textContent: "Preço" }))),
-        el("tbody", {}, ...[...serie].reverse().map(([a, b]) => el("tr", {}, el("td", { textContent: data(a) }), el("td", { textContent: reais(b) })))))) : null);
+        el("tbody", {}, ...[...serie].reverse().map(([a, b]) => el("tr", {}, el("td", { textContent: data(a) }), el("td", { textContent: reais(b) })))))) : null,
+    el("h4", { textContent: "Comparar as mesmas datas em" }),
+    el("div", { className: "links" }, ...outros.map(([n, u]) => el("a", { href: u, target: "_blank", rel: "noreferrer", textContent: n }))));
 }
 function trecho(t) {
-  const partes = [];
-  if (t.onibus != null) partes.push(`${reais(t.onibus)} de ônibus${t.estimado ? " (estimativa, ainda não está à venda)" : ""}`);
-  if (t.aviao != null) partes.push(`${reais(t.aviao)} de avião`);
-  return `Ida e volta até ${t.para === "SAO" ? "São Paulo" : "o Rio"}: ${partes.join(" ou ")}, saindo na véspera e voltando no dia seguinte.`;
+  return el("dd", {}, t.onibus != null ? `${reais(t.onibus)} de ônibus` : `${reais(t.aviao)} de avião`,
+    t.onibus != null && t.aviao != null && el("small", { textContent: `ou ${reais(t.aviao)} de avião` }),
+    el("small", { textContent: t.estimado ? "Estimativa: ainda não está à venda" : "Saindo na véspera, voltando no dia seguinte" }));
 }
 function grafico(serie, faixa) {
   const est = innerWidth < 700, L = est ? 380 : 960, A = est ? 250 : 300, m = { e: 66, d: est ? 14 : 24, c: 22, b: 30 };
@@ -175,12 +218,13 @@ function lugares() {
   const usados = [...new Set(E.destinos.map(d => d.pais))], porCod = Object.fromEntries(E.destinos.map(d => [d.codigo, d]));
   $("#paises").replaceChildren(...usados.map(p => {
     const ativos = E.destinos.filter(d => d.pais === p && d.ativo);
-    return el("div", { className: "pais" },
-      el("div", { className: "pais-topo" }, el("h3", { textContent: p }),
+    const [cor, band] = E.catalogo.visual[p];
+    return pintar(el("div", { className: "pais" },
+      el("div", { className: "pais-topo" }, el("h3", {}, p, bandeira(band, "")),
         el("button", { type: "button", className: "simples", textContent: ativos.length ? "Desligar país" : "Ligar país", onclick: () => mudar("/api/pais", { pais: p, ativo: !ativos.length }) })),
       el("div", { className: "fichas" }, ...Object.entries(E.catalogo.paises[p]).map(([c, nome]) => ficha("destino", c, nome, !!porCod[c]?.ativo))),
       ativos.length ? el("div", { className: "tetos" }, ...ativos.map(d => el("label", {}, `Avisar sempre que ${d.cidade} custar até R$`,
-        el("input", { type: "number", min: 1, step: 50, placeholder: "sem teto", value: d.teto ?? "", onchange: e => mudar("/api/lugar", { tipo: "destino", codigo: d.codigo, teto: +e.target.value || null }) })))) : null);
+        el("input", { type: "number", min: 1, step: 50, placeholder: "sem teto", value: d.teto ?? "", onchange: e => mudar("/api/lugar", { tipo: "destino", codigo: d.codigo, teto: +e.target.value || null }) })))) : null), cor);
   }));
   $("#novo-pais").replaceChildren(el("option", { value: "", textContent: "Escolher…" }), ...Object.keys(E.catalogo.paises).filter(p => !usados.includes(p)).sort((a, b) => a.localeCompare(b)).map(p => el("option", { value: p, textContent: p })));
 }
@@ -207,7 +251,7 @@ function regras() {
       linha(el("label", {}, el("input", { type: "checkbox", name: "milhas", checked: a.milhas }), " Incluir as que só valem com milhas ou pontos")),
       el("p", { className: "apoio", textContent: "O teto por destino fica em “Origens e destinos”. Duração do voo e escalas aparecem no aviso, mas nunca o bloqueiam." })),
     el("p", { className: "erro", id: "erro-regras", role: "alert" }),
-    el("div", { className: "acoes" }, el("button", { className: "escuro", textContent: "Salvar regras" }),
+    el("div", { className: "regras-acoes" }, el("button", { className: "botao", textContent: "Salvar regras" }),
       el("button", { type: "button", className: "simples", textContent: "Enviar email de teste", onclick: async e => { e.target.disabled = true; try { await pedir("/api/email-teste", {}); recado(`Email de teste enviado para ${E.situacao.email_para}.`); } catch (x) { recado(x.message); } e.target.disabled = false; } })));
 }
 $("#form-regras").addEventListener("submit", async e => {

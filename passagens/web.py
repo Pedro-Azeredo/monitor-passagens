@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from flask import Flask, abort, g, jsonify, render_template, request
 
-from . import analise as a, catalogo, config, correio, db, robo
+from . import analise as a, catalogo, config, correio, db, fontes, robo
 
 app = Flask(__name__)
 app.json.sort_keys = False
@@ -43,7 +43,9 @@ def _proteger():
         abort(403)
     if request.method == "POST":
         origem = request.headers.get("Origin")
-        if not request.is_json or (origem and urlsplit(origem).netloc != request.host):
+        # atrás do `tailscale serve` o nome digitado pode vir só neste cabeçalho
+        nomes = {request.host, request.headers.get("X-Forwarded-Host", request.host)}
+        if not request.is_json or (origem and urlsplit(origem).netloc not in nomes):
             abort(403)
 
 
@@ -81,7 +83,11 @@ def celula(c, o, d):
         return None
     t = a.trecho_terrestre(c, o["codigo"], p["ida"], p["volta"])
     ref = a.referencia(c, o["codigo"], d["codigo"], ("aviasales",) if p["fonte"] == "aviasales" else db.GOOGLE)
-    return {**p, "terra": t, "total": a.total(p, t), "confirmar": p["fonte"] == "aviasales",
+    det = a.detalhes(c, p) or {}
+    minutos = p["minutos"] or ((det.get("ida") or {}).get("minutos"))
+    aprox = None if minutos else a.minutos_da_rota(c, o["codigo"], d["codigo"])
+    return {**p, "minutos": minutos, "minutos_rota": aprox, "bagagem": a.bagagem_resumo(det.get("bagagem")),
+            "terra": t, "total": a.total(p, t), "confirmar": p["fonte"] == "aviasales",
             "dif": round((p["preco"] / ref - 1) * 100) if ref else None, "comum": ref,
             "bom": bool(a.motivos(c, p)), "dias": a.dias_viagem(p["ida"], p["volta"]), "voo": a.voo_texto(p)}
 
@@ -96,6 +102,8 @@ def estado():
     c, s = con(), config.segredos()
     ori, des = db.origens(c), db.destinos(c)
     aj = db.ajustes(c)
+    for d in des:
+        d["cor"], d["bandeira"] = catalogo.VISUAL[d["pais"]]
     rotas = [{"destino": d, "ofertas": {o["codigo"]: celula(c, o, d) for o in ori}} for d in des]
     cota = db.ler(c, "_cota", {}) or {}
     por_dia = cota.get("valor", aj["limite_mensal"] // 30) if s.get("SERPAPI_KEY") else 0
@@ -109,7 +117,8 @@ def estado():
         publicacoes=[dict(r) for r in c.execute(
             "SELECT url, quando, titulo, site FROM publicacoes WHERE serve=1 ORDER BY quando DESC LIMIT 20")], demo=bool(db.ler(c, "_demo")),
         catalogo={"origens": {k: v[0] for k, v in catalogo.ORIGENS.items()},
-                  "paises": {p: {k: v[0] for k, v in x[1].items()} for p, x in catalogo.PAISES.items()}},
+                  "paises": {p: {k: v[0] for k, v in x[1].items()} for p, x in catalogo.PAISES.items()},
+                  "visual": catalogo.VISUAL},
         situacao={
             "buscando": buscando(), "ultima": dict(ultima) if ultima else None, "proxima": proxima(),
             "saldo": cota.get("resta"), "por_dia": por_dia,
@@ -135,7 +144,8 @@ def passagem():
     fontes = ("aviasales",) if p["fonte"] == "aviasales" else db.GOOGLE
     return jsonify(passagem=a.serie_passagem(c, o, d, i, v), rota=a.melhor_por_dia(c, o, d, 30, fontes),
                    faixa=[f["baixo"], f["alto"]] if f and f["baixo"] else None, links=a.links(p),
-                   voo=a.voo_texto(p), motivos=a.motivos(c, p))
+                   voo=a.voo_texto(p), motivos=a.motivos(c, p), detalhes=a.detalhes(c, p),
+                   terra=a.trecho_terrestre(c, o, i, v))
 
 
 @app.post("/api/lugar")
@@ -219,6 +229,22 @@ def buscar():
     subprocess.Popen([sys.executable, "-m", "passagens", "buscar", "--manual"], start_new_session=True,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return jsonify(ok=True)
+
+
+@app.post("/api/conferir")
+def conferir():
+    x = request.get_json()
+    chave = [str(x.get(k, "")) for k in ("origem", "destino", "ida", "volta")]
+    if not con().execute("SELECT 1 FROM precos WHERE origem=? AND destino=? AND ida=? AND volta=? LIMIT 1", chave).fetchone():
+        abort(404)
+    if db.ler(con(), "_demo"):
+        return jsonify(erro="Na demonstração não há consulta de verdade."), 409
+    try:
+        return jsonify(resultado=robo.conferir(*chave))
+    except robo.EmAndamento as e:
+        return jsonify(erro=str(e)), 409
+    except fontes.ErroFonte as e:
+        return jsonify(erro=str(e)), 502
 
 
 @app.post("/api/email-teste")

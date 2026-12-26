@@ -1,4 +1,6 @@
 """Decide o que é preço bom e monta as séries dos gráficos."""
+import json
+import re
 from datetime import date, datetime, timedelta
 from statistics import median
 
@@ -41,10 +43,29 @@ def faixa(con, origem, destino, ida, volta):
 
 
 def melhor_agora(con, origem, destino, dias=2):
-    """Melhor preço recente da rota: Google dos últimos dias, senão o radar, senão Google da semana."""
-    return (melhor_da_fonte(con, origem, destino, db.GOOGLE, dias)
-            or melhor_da_fonte(con, origem, destino, ("aviasales",), 1)
-            or melhor_da_fonte(con, origem, destino, db.GOOGLE, 7))
+    """Melhor preço recente da rota.
+
+    O do radar, ainda não confirmado, só passa na frente do Google se for
+    claramente mais barato.
+    """
+    g = melhor_da_fonte(con, origem, destino, db.GOOGLE, dias)
+    r = melhor_da_fonte(con, origem, destino, ("aviasales",), 1)
+    if g and r:
+        return r if r["preco"] < g["preco"] * .97 else g
+    return g or r or melhor_da_fonte(con, origem, destino, db.GOOGLE, 7)
+
+
+def minutos_da_rota(con, origem, destino):
+    """Menor tempo de ida visto na rota, para quando a oferta não informa o seu."""
+    return con.execute("SELECT MIN(minutos) FROM precos WHERE origem=? AND destino=? AND minutos>0 AND dia>=?",
+                       (origem, destino, db.dias_atras(60))).fetchone()[0]
+
+
+def detalhes(con, p):
+    """Voos, bagagem e vendedores guardados na última consulta ao vivo desta passagem."""
+    r = con.execute("SELECT * FROM detalhes WHERE origem=? AND destino=? AND ida=? AND volta=? AND sem_voo=0",
+                    (p["origem"], p["destino"], p["ida"], p["volta"])).fetchone()
+    return {**json.loads(r["dados"]), "visto": r["visto"]} if r else None
 
 
 def melhor_da_fonte(con, origem, destino, fontes, dias):
@@ -62,9 +83,13 @@ def melhor_da_fonte(con, origem, destino, fontes, dias):
             ON p.ida=u.ida AND p.volta=u.volta AND p.visto=u.v
             WHERE p.origem=? AND p.destino=? AND p.fonte IN ({m}) AND p.ida>?
               AND julianday(p.volta)-julianday(p.ida) BETWEEN ? AND ? AND p.visto>=?
+              AND NOT EXISTS (SELECT 1 FROM detalhes x WHERE x.sem_voo=1 AND x.visto>=? AND x.origem=p.origem
+                AND x.destino=p.destino AND x.ida=p.ida AND x.volta=p.volta)
+              AND NOT (p.fonte='aviasales' AND EXISTS (SELECT 1 FROM precos g WHERE g.fonte='google' AND g.dia>=?
+                AND g.origem=p.origem AND g.destino=p.destino AND g.ida=p.ida AND g.volta=p.volta))
             ORDER BY p.preco, p.ida LIMIT 1""",
         (origem, destino, db.dias_atras(dias), *fontes, origem, destino, *fontes, db.hoje(),
-         aj["dias_min"], aj["dias_max"], corte)).fetchone()
+         aj["dias_min"], aj["dias_max"], corte, db.dias_atras(1), db.dias_atras(1))).fetchone()
     return dict(r) if r else None
 
 
@@ -161,11 +186,15 @@ def dias_viagem(ida, volta):
     return (date.fromisoformat(volta) - date.fromisoformat(ida)).days
 
 
+def cia_nome(c):
+    return catalogo.CIAS.get(c, c)
+
+
 def voo_texto(p):
     """'TAP, 1 escala, 14h20 na ida' com o que a fonte informou."""
     t = []
     if p.get("cia"):
-        t.append(p["cia"])
+        t.append(cia_nome(p["cia"]))
     if p.get("escalas") is not None:
         t.append("direto" if p["escalas"] == 0 else f"{p['escalas']} escala" + ("s" if p["escalas"] > 1 else ""))
     if p.get("minutos"):
@@ -177,11 +206,43 @@ def links(p):
     """Busca já preenchida nos sites, para comparar antes de comprar."""
     o, d, i, v = p["origem"], p["destino"], p["ida"], p["volta"]
     curto = lambda x: datetime.fromisoformat(x).strftime("%y%m%d")
-    google = p.get("link") or ("https://www.google.com/travel/flights?hl=pt-BR&curr=BRL&q="
+    radar = p["fonte"] == "aviasales"
+    google = (None if radar else p.get("link")) or ("https://www.google.com/travel/flights?hl=pt-BR&curr=BRL&q="
                               f"Flights%20from%20{o}%20to%20{d}%20on%20{i}%20through%20{v}")
-    return [
+    return ([("Aviasales", p["link"])] if radar and p.get("link") else []) + [
         ("Google Flights", google),
         ("Skyscanner", f"https://www.skyscanner.com.br/transporte/passagens-aereas/{o.lower()}/{d.lower()}/{curto(i)}/{curto(v)}/"),
         ("Kayak", f"https://www.kayak.com.br/flights/{o}-{d}/{i}/{v}?sort=price_a"),
         ("Decolar", f"https://www.decolar.com/shop/flights/results/roundtrip/{o}/{d}/{i}/{v}/1/0/0"),
     ]
+
+
+# ---------- bagagem ----------
+_BAGAGEM = (    # o Google responde às vezes em inglês, mesmo pedindo português
+    (r"^(\d+) free carry-ons?$", lambda m: f"{m[1]} mala de mão inclusa"),
+    (r"^no checked bags?$", lambda m: "Não permite despachar mala"),
+    (r"^checked baggage (?:not included|for a fee)$", lambda m: "Mala despachada paga à parte"),
+    (r"^carry-on (?:bag )?(?:not included|for a fee)$", lambda m: "Mala de mão paga à parte"),
+    (r"^(\d)(?:st|nd|rd|th) checked bag(?: up to (\d+) kg)? free$",
+     lambda m: f"{m[1]}ª mala despachada inclusa" + (f", até {m[2]} kg" if m[2] else "")),
+    (r"^(\d)(?:st|nd|rd|th) checked bag: ?(?:R\$ ?)?([\d.,]+)(?:-([\d.,]+))?$",
+     lambda m: f"{m[1]}ª mala despachada: R$ {m[2]}" + (f" a R$ {m[3]}" if m[3] else "")),
+    (r"^bag and fare conditions depend on the return flight$", lambda m: ""),
+)
+
+
+def bagagem_texto(t):
+    t = (t or "").strip()
+    for padrao, traduzir in _BAGAGEM:
+        m = re.match(padrao, t, re.I)
+        if m:
+            return traduzir(m)
+    return t
+
+
+def bagagem_resumo(linhas):
+    """'mala inclusa', 'mala à parte' ou None quando a fonte não diz."""
+    t = " ".join(linhas or []).lower()
+    if re.search(r"mala despachada inclusa|despachad\w* (gratuit|gr[aá]tis|inclu)", t):
+        return "mala inclusa"
+    return "mala à parte" if re.search(r"despachad|despachar|checked", t) else None

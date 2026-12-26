@@ -26,6 +26,9 @@ CREATE TABLE IF NOT EXISTS oferta_google(
   origem TEXT, destino TEXT, ida TEXT, volta TEXT, media INTEGER, visto TEXT,
   PRIMARY KEY(origem, destino, ida, volta));
 CREATE TABLE IF NOT EXISTS publicacoes(url TEXT PRIMARY KEY, quando TEXT, titulo TEXT, site TEXT, serve INTEGER);
+CREATE TABLE IF NOT EXISTS detalhes(
+  origem TEXT, destino TEXT, ida TEXT, volta TEXT, visto TEXT, sem_voo INTEGER DEFAULT 0, dados TEXT,
+  PRIMARY KEY(origem, destino, ida, volta));
 CREATE TABLE IF NOT EXISTS terrestre(
   dia TEXT, de TEXT, para TEXT, data TEXT, onibus REAL, aviao REAL, PRIMARY KEY(dia, de, para, data));
 CREATE TABLE IF NOT EXISTS chamadas(quando TEXT, tipo TEXT, rota TEXT, duracao INTEGER, ok INTEGER);
@@ -155,7 +158,7 @@ def chamada(con, tipo, rota="", duracao=None, ok=True):
 
 def limpar(con):
     """Apaga preços de viagens que já passaram há 30 dias."""
-    for t in ("precos", "historico_google", "faixa_google", "oferta_google"):
+    for t in ("precos", "historico_google", "faixa_google", "oferta_google", "detalhes"):
         con.execute(f"DELETE FROM {t} WHERE ida < ?", (dias_atras(30),))
     con.execute("DELETE FROM chamadas WHERE quando < ?", (dias_atras(90),))
     con.execute("DELETE FROM publicacoes WHERE quando < ?", (dias_atras(90),))

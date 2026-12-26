@@ -46,6 +46,9 @@ A cada 2 horas (0h20, 2h20, 4h20...):
 5. **Blogs**: avisa promoções publicadas no Passageiro de Primeira e no Pontos pra Voar que citem seus destinos.
 6. **Buser**: ônibus e avião Rio-São Paulo na véspera da ida e no dia seguinte à volta. Se ainda não está à venda, usa a mediana recente e marca como estimativa.
 
+Rota que não tem preço de nenhuma fonte ganha uma varredura extra, uma única vez.
+O botão **Conferir voo e bagagem** do painel gasta até 3 consultas: ida, volta e quem vende.
+
 Se aparecer um sinal forte e a cota do dia tiver acabado, ele avisa mesmo assim, dizendo que o preço não foi confirmado.
 
 Avisa se **qualquer** uma valer (tudo ajustável no painel):
@@ -72,6 +75,13 @@ O painel não tem senha: quem está na sua tailnet consegue abrir. Não o publiq
 
 Histórico: `~/.local/share/passagens/passagens.db` (SQLite). Para backup, use `sqlite3 passagens.db ".backup copia.db"`.
 
+## Endereço curto
+
+    ~/.local/opt/passagens/atalho.sh             # http://pop-os (o nome atual da máquina)
+    ~/.local/opt/passagens/atalho.sh passagens   # http://passagens (renomeia a máquina no Tailscale)
+
+Precisa do MagicDNS ligado em https://login.tailscale.com/admin/dns. Para desfazer: `sudo tailscale serve --http=80 off`.
+
 ## Atualizações
 
 Aos 5 minutos de cada hora o servidor faz `git pull`. Se veio algo novo, roda os testes e só instala se passarem.
@@ -81,3 +91,5 @@ Se falhar três vezes seguidas, chega um email. Para atualizar na hora:
 
 Não edite arquivos dentro de `~/monitor-passagens` no servidor: o `git pull` para se houver conflito.
 Chaves, regras, destinos e histórico ficam fora do repositório e nunca vão para o GitHub.
+
+Bandeiras: [flag-icons](https://github.com/lipis/flag-icons) (MIT). Fonte: Overpass (OFL).

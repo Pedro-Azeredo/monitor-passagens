@@ -48,7 +48,8 @@ def main():
             demo.criar().close()
         from .web import app
         print(f"Painel em http://{x.host}:{x.porta}")
-        serve(app, host=x.host, port=x.porta, threads=6)
+        # 127.0.0.1 também, para o `tailscale serve` do atalho.sh alcançar o painel
+        serve(app, listen=" ".join(f"{h}:{x.porta}" for h in dict.fromkeys((x.host, "127.0.0.1"))), threads=6)
 
 
 if __name__ == "__main__":

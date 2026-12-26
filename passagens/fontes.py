@@ -8,7 +8,7 @@ from email.utils import parsedate_to_datetime
 
 import requests
 
-from . import catalogo
+from . import analise, catalogo
 
 
 class ErroFonte(Exception):
@@ -103,6 +103,7 @@ class SerpApi:
             return None
         v = min(voos, key=lambda x: x["price"])
         cias = list(dict.fromkeys(t.get("airline") for t in v.get("flights", []) if t.get("airline")))
+        self._ultima = (origem, destino, ida, volta, v.get("departure_token"))
         ins = c.get("price_insights") or {}
         faixa = ins.get("typical_price_range") or [None, None]
         hist = [(datetime.fromtimestamp(t).date().isoformat(), int(p))
@@ -111,7 +112,52 @@ class SerpApi:
                     cia=" + ".join(cias) or None, escalas=len(v.get("layovers") or []),
                     minutos=v.get("total_duration"),
                     link=(c.get("search_metadata") or {}).get("google_flights_url"),
-                    baixo=faixa[0], alto=faixa[1], nivel=ins.get("price_level"), historico=hist)
+                    baixo=faixa[0], alto=faixa[1], nivel=ins.get("price_level"), historico=hist,
+                    detalhes={"ida": self._perna(v), "bagagem": self._bagagem(v.get("extensions"))})
+
+    @staticmethod
+    def _perna(v):
+        """Um sentido da viagem em campos simples."""
+        t = v.get("flights") or []
+        if not t:
+            return None
+        return {"sai": (t[0].get("departure_airport") or {}).get("time"),
+                "chega": (t[-1].get("arrival_airport") or {}).get("time"), "minutos": v.get("total_duration"),
+                "voos": [f"{x.get('airline') or ''} {x.get('flight_number') or ''}".strip() for x in t],
+                "escalas": [{"onde": x.get("name"), "codigo": x.get("id"), "minutos": x.get("duration"),
+                             "noite": bool(x.get("overnight"))} for x in v.get("layovers") or []]}
+
+    @staticmethod
+    def _bagagem(lista):
+        mala = re.compile(r"bag|carry|mala", re.I)
+        return [t for t in (analise.bagagem_texto(x) for x in lista or [] if isinstance(x, str) and mala.search(x)) if t]
+
+    def _continuar(self, **token):
+        o, d, ida, volta, _ = self._ultima
+        return self._buscar(engine="google_flights", departure_id=o, arrival_id=d, type=1,
+                            outbound_date=ida, return_date=volta, **token)
+
+    def volta(self):
+        """(voo de volta mais barato, token de compra) da última passagem consultada. Gasta uma busca."""
+        c = self._continuar(departure_token=self._ultima[4]) if self._ultima[4] else {}
+        voos = [v for v in c.get("best_flights", []) + c.get("other_flights", []) if v.get("price")]
+        if not voos:
+            return None, None
+        v = min(voos, key=lambda x: x["price"])
+        return self._perna(v), v.get("booking_token")
+
+    def vendedores(self, token):
+        """(quem vende e por quanto, bagagem). Gasta uma busca."""
+        c = self._continuar(booking_token=token)
+        lista = []
+        for x in c.get("booking_options") or []:
+            j = x.get("together") or {}
+            if j.get("price") and j.get("book_with"):
+                lista.append({"nome": j["book_with"], "preco": int(j["price"]), "cia": bool(j.get("airline")),
+                              "tarifa": j.get("option_title"), "bagagem": self._bagagem(j.get("baggage_prices"))})
+        geral = c.get("baggage_prices") or {}
+        return (sorted(lista, key=lambda x: x["preco"])[:6],
+                self._bagagem(geral.get("together") or geral.get("departing")))
 
 
 class Travelpayouts:
@@ -147,6 +193,25 @@ class Travelpayouts:
                     achados[(i, v)] = p
             time.sleep(self.pausa)
         return list(achados.values())
+
+    def detalhe(self, p, origem, destino):
+        """Duração, escalas e link da oferta. Também gratuito."""
+        c = _json(self.nome, self.URL.replace("grouped_prices", "prices_for_dates"), {
+            "origin": origem["tp"], "destination": destino["tp"], "departure_at": p["ida"], "return_at": p["volta"],
+            "one_way": "false", "sorting": "price", "limit": 5, "currency": "brl", "market": "br"},
+            headers={"X-Access-Token": self.token}, espera=30)
+        time.sleep(self.pausa)
+        dados = c.get("data") if isinstance(c.get("data"), list) else []
+        itens = [x for x in dados if x.get("price")]
+        if not itens:
+            return p
+        x = min(itens, key=lambda y: abs(y["price"] - p["preco"]))
+        if abs(x["price"] - p["preco"]) > p["preco"] * .05:
+            return p        # é outra oferta: não mistura os dados
+        link = x.get("link") or ""
+        return {**p, "cia": x.get("airline") or p.get("cia"), "escalas": x.get("transfers", p.get("escalas")),
+                "minutos": x.get("duration_to") or None,
+                "link": "https://www.aviasales.com" + link if re.match(r"/[^/]", link) else p.get("link")}
 
 
 def pares_de_meses(inicio, fim, dias_max):

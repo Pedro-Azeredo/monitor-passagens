@@ -30,7 +30,7 @@ class FalsaSerp(fontes.SerpApi):
     """Usa o código real de leitura com respostas no formato da documentação."""
     def __init__(self, resta=248, renova=31, preco=3000, faixa=(3900, 4800)):
         super().__init__("k")
-        self.resta, self.renova, self.preco, self.fx, self.pedidos, self.deals = resta, renova, preco, faixa, [], []
+        self.resta, self.renova, self.preco, self.fx, self.pedidos, self.deals, self.vazio = resta, renova, preco, faixa, [], [], False
 
     def saldo(self):
         return self.resta, H + timedelta(days=self.renova)
@@ -44,7 +44,19 @@ class FalsaSerp(fontes.SerpApi):
                     + [{"outbound_date": dia(90), "return_date": dia(90 + n)}]}
         if p["engine"] == "google_flights_deals":
             return {"deals": self.deals}
-        return {"best_flights": [{"price": self.preco, "total_duration": 1900, "layovers": [{}, {}],
+        if self.vazio:
+            return {}
+        if p.get("departure_token"):
+            return {"other_flights": [{"price": 3300, "total_duration": 700, "flights": [], "booking_token": "caro"},
+                                      {"price": 3000, "total_duration": 640, "layovers": [], "booking_token": "B", "flights": [
+                                          {"airline": "TAP", "flight_number": "TP 87", "departure_airport": {"time": "2027-02-01 12:10"},
+                                           "arrival_airport": {"time": "2027-02-01 21:55"}}]}]}
+        if p.get("booking_token"):
+            assert p["booking_token"] == "B"
+            return {"baggage_prices": {"together": ["1 free carry-on", "1st checked bag: 480"]}, "booking_options": [
+                {"together": {"book_with": "TAP", "airline": True, "price": 3100, "baggage_prices": ["1 free carry-on"]}},
+                {"together": {"book_with": "Gotogate", "price": 3000}}, {"separate_tickets": True, "departing": {}}]}
+        return {"best_flights": [{"price": self.preco, "total_duration": 1900, "layovers": [{"id": "MAD", "duration": 130}, {}], "departure_token": "D",
                                   "flights": [{"airline": "TAP"}, {"airline": "TAP"}, {"airline": "Iberia"}]}],
                 "other_flights": [{"price": self.preco + 500}, {"flights": []}],
                 "price_insights": {"typical_price_range": list(self.fx), "price_level": "low",
@@ -135,6 +147,52 @@ class Rodadas(Base):
         q = [r["quando"][11:16] for r in self.con.execute("SELECT quando FROM chamadas WHERE tipo='promocao'")]
         return q
 
+    def test_rota_sem_preco_ganha_uma_varredura_fora_da_cota(self):
+        s = FalsaSerp(resta=248)
+        self.rodada(serp=s, buser=FalsaBuser()).rodar()
+        extras = lambda: self.con.execute("SELECT COUNT(*), COUNT(DISTINCT rota) FROM chamadas WHERE tipo='extra'").fetchone()
+        self.assertEqual(tuple(extras()), (8, 8))
+        for _ in range(3):
+            self.rodada(serp=s, buser=FalsaBuser()).rodar()
+        self.assertLessEqual(extras()[0], 16)
+        self.assertEqual(extras()[0], extras()[1])      # nunca duas vezes na mesma rota
+        o, d = db.origens(self.con), db.destinos(self.con)
+        self.assertTrue(all(analise.melhor_agora(self.con, x["codigo"], y["codigo"]) for x in o for y in d))
+        s2 = FalsaSerp(resta=35)
+        self.setUp()
+        self.rodada(serp=s2, buser=FalsaBuser()).rodar()
+        self.assertEqual(extras()[0], 0)                # com pouco saldo, não gasta
+
+    def test_conferir_traz_volta_bagagem_e_vendedores(self):
+        p = self.preco(0, 3200, fonte="aviasales")
+        s = FalsaSerp()
+        self.assertEqual(self.rodada(serp=s, buser=FalsaBuser()).conferir(p), "ok")
+        self.assertEqual(len(s.pedidos), 3)
+        d = analise.detalhes(self.con, p)
+        self.assertEqual(d["volta"]["voos"], ["TAP TP 87"])
+        self.assertEqual(d["bagagem"], ["1 mala de mão inclusa", "1ª mala despachada: R$ 480"])
+        self.assertEqual([(v["nome"], v["preco"]) for v in d["vendedores"]], [("Gotogate", 3000), ("TAP", 3100)])
+        self.assertEqual(self.rodada(serp=s).usadas(), 1)       # só a confirmação conta no dia
+        m = analise.melhor_agora(self.con, "GRU", "LIS")
+        self.assertEqual((m["fonte"], m["preco"]), ("google", 3000))
+
+    def test_conferir_passagem_que_acabou_some_da_lista(self):
+        p = self.preco(0, 3200, fonte="aviasales")
+        s = FalsaSerp()
+        s.vazio = True
+        self.assertEqual(self.rodada(serp=s).conferir(p), "sem_voo")
+        self.assertIsNone(analise.melhor_agora(self.con, "GRU", "LIS"))
+        self.preco(0, 3500, ida=41, volta=53, fonte="aviasales")
+        self.assertEqual(analise.melhor_agora(self.con, "GRU", "LIS")["preco"], 3500)
+
+    def test_radar_so_vence_o_google_se_for_bem_mais_barato(self):
+        self.preco(0, 4000)
+        self.preco(0, 3950, ida=60, volta=70, fonte="aviasales")
+        self.assertEqual(analise.melhor_agora(self.con, "GRU", "LIS")["preco"], 4000)
+        self.preco(0, 3500, ida=61, volta=71, fonte="aviasales")
+        self.assertEqual(analise.melhor_agora(self.con, "GRU", "LIS")["preco"], 3500)
+
+    @mock.patch.object(robo, "MAX_ESTREIA", 0)
     def test_plano_gratuito_le_promocoes_a_cada_6h(self):
         s = FalsaSerp(resta=248, renova=31)
         self.assertEqual(self.dia_inteiro(s), ["00:20", "06:20", "12:20", "18:20"])
@@ -142,6 +200,7 @@ class Rodadas(Base):
         self.rodada(serp=s, buser=FalsaBuser(), agora=NOITE, manual=True).rodar()
         self.assertEqual(len(s.pedidos), 8)          # "buscar agora" não estoura a cota
 
+    @mock.patch.object(robo, "MAX_ESTREIA", 0)
     def test_plano_pago_le_promocoes_a_cada_2h(self):
         s = FalsaSerp(resta=1000, renova=30)
         self.assertEqual(len(self.dia_inteiro(s)), 12)
@@ -253,10 +312,12 @@ class Rodadas(Base):
 
         class Radar:
             nome, preco = "Travelpayouts", 3950
+            def detalhe(r, p, o, d):
+                return {**p, "minutos": 600}
             def radar(r, o, d, *a):
                 return [dict(origem="GRU", destino="LIS", ida=dia(40), volta=dia(52), preco=r.preco, fonte="aviasales")]
         s = FalsaSerp(resta=248)
-        ao_vivo = lambda: sum(p["engine"] == "google_flights" for p in s.pedidos)
+        ao_vivo = lambda: sum(p["engine"] == "google_flights" and not {"departure_token", "booking_token"} & set(p) for p in s.pedidos)
         self.rodada(serp=s, tp=Radar(), buser=FalsaBuser(), agora=MANHA.replace(hour=2)).rodar()
         self.assertEqual((ao_vivo(), len(self.emails)), (0, 0))
         Radar.preco = 3000
@@ -313,6 +374,29 @@ class Rodadas(Base):
 
 
 class Fontes(unittest.TestCase):
+    def test_bagagem_em_portugues(self):
+        for en, pt in (("1st checked bag up to 23 kg free", "1ª mala despachada inclusa, até 23 kg"), ("1st checked bag: 99-187", "1ª mala despachada: R$ 99 a R$ 187"),
+                       ("Checked baggage for a fee", "Mala despachada paga à parte"), ("1 bagagem de mão gratuita", "1 bagagem de mão gratuita")):
+            self.assertEqual(analise.bagagem_texto(en), pt)
+        self.assertEqual([analise.bagagem_resumo(x) for x in (["1ª mala despachada inclusa"], ["1ª mala despachada: R$ 480"], ["1 mala de mão inclusa"], None)],
+                         ["mala inclusa", "mala à parte", None, None])
+
+    def test_detalhe_do_radar(self):
+        p = dict(ida=dia(30), volta=dia(40), preco=3000, fonte="aviasales", cia=None)
+        o, d = dict(tp="SAO"), dict(tp="LIS")
+        def com(**x):
+            with mock.patch("requests.get", return_value=Resp({"success": True, "data": [dict(price=3010, airline="TP", transfers=1, duration_to=640, link="/search/x?t=1", **x)]})):
+                return fontes.Travelpayouts("t", 0).detalhe(p, o, d)
+        self.assertEqual((com()["minutos"], com()["link"]), (640, "https://www.aviasales.com/search/x?t=1"))
+        with mock.patch("requests.get", return_value=Resp({"success": True, "data": [dict(price=9000, link="//mal.com")]})):
+            self.assertEqual(fontes.Travelpayouts("t", 0).detalhe(p, o, d), p)
+
+    def test_todo_pais_tem_cor_e_bandeira(self):
+        from passagens import catalogo
+        pasta = Path(__file__).parents[1] / "passagens/static/bandeiras"
+        for pais in catalogo.PAISES:
+            self.assertTrue((pasta / f"{catalogo.VISUAL[pais][1]}.svg").exists(), pais)
+
     def test_filtro_dos_blogs(self):
         d = [dict(cidade="Porto", pais="Portugal"), dict(cidade="Madri", pais="Espanha"), dict(cidade="Miami", pais="Estados Unidos")]
         ok = lambda t, **k: fontes.Blogs.serve(t, d, **k)
@@ -369,6 +453,9 @@ class Painel(unittest.TestCase):
         x = {"tipo": "destino", "codigo": "LIS", "ativo": False}
         self.assertEqual(self.c.post("/api/lugar", json=x, headers={"Origin": "https://mal.com"}).status_code, 403)
         self.assertEqual(self.c.post("/api/lugar", data=x).status_code, 403)
+        atras = {"Host": "127.0.0.1:8090", "X-Forwarded-Host": "passagens", "Origin": "http://passagens"}
+        self.assertEqual(self.c.post("/api/lugar", json=x, headers=atras).status_code, 200)
+        self.c.post("/api/lugar", json={**x, "ativo": True})
 
     def test_ligar_desligar_e_regras(self):
         j = lambda: self.c.get("/api/estado").get_json()

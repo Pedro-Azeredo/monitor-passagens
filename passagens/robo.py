@@ -1,6 +1,7 @@
 """Uma rodada de busca: radar, calendário, promoções, confirmação e avisos."""
 import calendar
 import fcntl
+import json
 import logging
 import math
 from datetime import date, datetime, timedelta
@@ -9,6 +10,7 @@ from . import analise, catalogo, config, correio, db, fontes
 
 log = logging.getLogger("passagens")
 MAX_POR_EMAIL = 4
+MAX_ESTREIA = 8             # rotas sem preço nenhum que ganham uma varredura extra por rodada
 INTERVALO = 2               # horas entre rodadas; o mesmo do passagens-busca.timer
 SINAL = .92                 # queda que já vale gastar uma consulta para confirmar
 
@@ -27,7 +29,7 @@ class EmAndamento(Exception):
 class Rodada:
     def __init__(self, con, serp=None, tp=None, buser=None, blogs=None, enviar=correio.enviar, agora=None, manual=False):
         self.con, self.serp, self.tp, self.buser, self.blogs, self.enviar = con, serp, tp, buser, blogs, enviar
-        self.manual, self.por_dia = manual, 0
+        self.manual, self.por_dia, self.resta, self.pedida = manual, 0, 0, False
         self.aj = db.ajustes(con)
         self.origens, self.destinos = db.origens(con), db.destinos(con)
         self.t = agora or datetime.now()
@@ -52,7 +54,7 @@ class Rodada:
 
     # ---------- orçamento da SerpApi ----------
     def usadas(self, tipo=None, desde=None):
-        q, v = "SELECT COUNT(*) FROM chamadas WHERE quando>=? AND tipo!='radar'", [desde or self.t.date().isoformat()]
+        q, v = "SELECT COUNT(*) FROM chamadas WHERE quando>=? AND tipo NOT IN ('radar', 'extra')", [desde or self.t.date().isoformat()]
         if tipo:
             q, v = q + " AND tipo=?", v + [tipo]
         return self.con.execute(q, v).fetchone()[0]
@@ -81,6 +83,7 @@ class Rodada:
         guardada["resta"] = resta
         db.gravar(self.con, "_cota", guardada)
         self.con.commit()
+        self.resta = resta
         self.por_dia = guardada["valor"]
         return min(resta, max(0, self.por_dia - self.usadas()))
 
@@ -90,6 +93,8 @@ class Rodada:
             return None
         self.saldo -= 1
         self.n["consultas"] += 1
+        if self.pedida and tipo != "passagem":
+            tipo = "extra"      # pedido da pessoa não come a cota automática do dia
         try:
             r = fn()
         except fontes.ErroFonte as e:
@@ -125,7 +130,14 @@ class Rodada:
                     db.chamada(self.con, "radar", ok=False)
                     return
                 i, f = self.inicio.isoformat(), self.fim.isoformat()
-                self.guardar([p for p in achados if i <= p["ida"] <= f])
+                achados = [p for p in achados if i <= p["ida"] <= f]
+                if achados:     # duração e link só da melhor, que é a que aparece no painel
+                    b = min(range(len(achados)), key=lambda k: achados[k]["preco"])
+                    try:
+                        achados[b] = self.tp.detalhe(achados[b], o, d)
+                    except fontes.ErroFonte as e:
+                        log.warning("%s", e)
+                self.guardar(achados)
         db.gravar(self.con, "_radar", comeco)
         db.chamada(self.con, "radar")
         self.ok(self.tp.nome)
@@ -175,13 +187,37 @@ class Rodada:
             for d in self.destinos:
                 rota = f"{o['codigo']}-{d['codigo']}"
                 ult = {r["duracao"]: r["q"] for r in self.con.execute(
-                    "SELECT duracao, MAX(quando) q FROM chamadas WHERE tipo='calendario' AND rota=? GROUP BY duracao", (rota,))}
+                    "SELECT duracao, MAX(quando) q FROM chamadas WHERE tipo IN ('calendario','extra') AND rota=? GROUP BY duracao", (rota,))}
                 dur = min(self.duracoes(), key=lambda x: (ult.get(x, ""), x))
                 fila.append((max(ult.values(), default=""), rota, o["codigo"], d["codigo"], dur))
         # empate (primeiro dia): alterna os destinos em vez de esgotar uma origem
         ordem = {d["codigo"]: i for i, d in enumerate(self.destinos)}
         fila.sort(key=lambda x: (x[0], ordem[x[3]]))
         return fila
+
+    def estreia(self):
+        """Rota sem preço de fonte nenhuma ganha uma varredura na hora.
+
+        Fica fora da cota do dia, mas só acontece uma vez por rota e enquanto
+        houver folga no mês.
+        """
+        if not self.serp:
+            return
+        feitas = 0
+        for _, rota, o, d, dur in self.fila_calendario():
+            if feitas >= MAX_ESTREIA or self.resta - self.n["consultas"] <= 40:
+                break
+            if analise.melhor_agora(self.con, o, d) or self.con.execute(
+                    "SELECT 1 FROM chamadas WHERE tipo IN ('calendario','extra') AND ok=1 AND rota=?", (rota,)).fetchone():
+                continue
+            feitas += 1
+            guardado, self.saldo = self.saldo, 1
+            r = self.pagar("extra", rota, lambda: self.serp.calendario(
+                o, d, self.inicio.isoformat(), self.fim.isoformat(), dur), dur)
+            self.saldo = guardado
+            if r is None:       # falhou: não insiste nas outras
+                break
+            self.guardar(r)
 
     def calendarios(self, quantos):
         for _, rota, o, d, dur in self.fila_calendario()[:max(0, quantos)]:
@@ -231,7 +267,12 @@ class Rodada:
         r = self.pagar("passagem", f"{chave[0]}-{chave[1]} {chave[2]} {chave[3]}",
                        lambda: self.serp.passagem(*chave))
         if not r:
-            return False if self.n["falhas"] > antes else None
+            if self.n["falhas"] > antes:
+                return False
+            self.con.execute("INSERT OR REPLACE INTO detalhes VALUES(?,?,?,?,?,1,'{}')", (*chave, db.agora()))
+            self.con.commit()
+            return None
+        self.anotar(chave, r["detalhes"])
         self.guardar([r])
         self.con.execute("INSERT OR REPLACE INTO faixa_google VALUES(?,?,?,?,?,?,?,?)",
                          (*chave, r["baixo"], r["alto"], r["nivel"], db.agora()))
@@ -239,6 +280,23 @@ class Rodada:
                              [(*chave, dia, preco) for dia, preco in r["historico"]])
         self.con.commit()
         return r
+
+    def anotar(self, chave, dados):
+        self.con.execute("INSERT OR REPLACE INTO detalhes VALUES(?,?,?,?,?,0,?)",
+                         (*chave, db.agora(), json.dumps(dados, ensure_ascii=False)))
+        self.con.commit()
+
+    def completar(self, p):
+        """Volta, bagagem e vendedores da passagem recém-confirmada. Gasta até 2 buscas."""
+        chave, rota = (p["origem"], p["destino"], p["ida"], p["volta"]), f"{p['origem']}-{p['destino']}"
+        dados = dict(p["detalhes"])
+        r = self.pagar("detalhe", rota, self.serp.volta)
+        if r and r[0]:
+            dados["volta"] = r[0]
+            v = self.pagar("detalhe", rota, lambda: self.serp.vendedores(r[1])) if r[1] else None
+            if v:
+                dados["vendedores"], dados["bagagem"] = v[0], v[1] or dados["bagagem"]
+        self.anotar(chave, dados)
 
     def terrestre(self, passagens):
         """Preço do ônibus e do avião até a outra cidade, para as datas em jogo."""
@@ -338,6 +396,27 @@ class Rodada:
         desligado = self.con.execute("SELECT 1 FROM destinos WHERE codigo=? AND ativo=0", (d,)).fetchone()
         return o in {x["codigo"] for x in self.origens} and not desligado
 
+    def conferir(self, p):
+        """Pedido pelo painel, fora da cota do dia. Devolve 'ok' ou 'sem_voo'."""
+        if not self.serp:
+            raise fontes.ErroFonte("Falta a chave da SerpApi. Rode ./configurar.sh no servidor.")
+        self.cota()
+        if not self.serp:
+            raise fontes.ErroFonte("A SerpApi recusou a chave. Rode ./configurar.sh no servidor.")
+        if self.resta < 1:
+            raise fontes.ErroFonte("As consultas do mês acabaram.")
+        self.saldo, self.pedida = min(3, self.resta), True
+        r = self.confirmar(p)
+        if r is False:
+            e = self.con.execute("SELECT erro FROM saude WHERE fonte=?", (fontes.SerpApi.nome,)).fetchone()
+            raise fontes.ErroFonte(e["erro"] if e and e["erro"] else "O Google não respondeu.")
+        if r:
+            self.completar(r)
+            self.terrestre([r])
+        db.gravar(self.con, "_cota", {**db.ler(self.con, "_cota", {}), "resta": self.resta - self.n["consultas"]})
+        self.con.commit()
+        return "ok" if r else "sem_voo"
+
     # ---------- tudo junto ----------
     def rodar(self):
         if not self.origens or not self.destinos:
@@ -348,11 +427,14 @@ class Rodada:
         self.saldo = self.cota()
         self.radar()
         self.promocoes()
+        self.estreia()
 
         # 1. Sinais fortes gastam consulta a qualquer hora, sem comer as próximas buscas de promoção
         boas = []
         for p in self.candidatas():
             r = self.confirmar(p) if self.saldo > self.faltam_promocoes() else False
+            if r and self.saldo >= self.faltam_promocoes() + 2 and analise.motivos(self.con, r, self.aj):
+                self.completar(r)       # vai virar email: vale saber bagagem e quem vende
             if r is False:      # sem saldo ou consulta falhou: melhor avisar com ressalva do que calar
                 m = analise.motivos(self.con, p, self.aj)
                 if m:
@@ -425,6 +507,21 @@ def rodar(manual=False):
         con.close()
         log.info("%s: %s", sit, resumo)
         return sit == "ok"
+
+
+def conferir(origem, destino, ida, volta):
+    """Pedido do painel: olha uma passagem ao vivo, com volta, bagagem e vendedores."""
+    config.DADOS.mkdir(parents=True, exist_ok=True)
+    with open(config.DADOS / "rodada.lock", "w") as trava:
+        try:
+            fcntl.flock(trava, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise EmAndamento("Há uma busca em andamento. Tente de novo quando ela terminar.") from None
+        con = db.abrir()
+        try:
+            return montar(con).conferir(dict(origem=origem, destino=destino, ida=ida, volta=volta))
+        finally:
+            con.close()
 
 
 def _avisar_quebra(con, erro):

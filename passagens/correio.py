@@ -7,7 +7,7 @@ from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader
 
-from . import analise as a, config, db, grafico
+from . import analise as a, catalogo, config, db, grafico
 
 env = Environment(loader=FileSystemLoader(Path(__file__).parent / "templates"), autoescape=True,
                   trim_blocks=True, lstrip_blocks=True)
@@ -71,7 +71,11 @@ def _detalhe(con, p, razoes):
             q = {**q, "cidade": o["cidade"], "terra": t, "total": a.total(q, t)}
             if outra is None or q["total"] < outra["total"]:
                 outra = q
-    return {**p, "de": db.nome(con, p["origem"]), "para": db.nome(con, p["destino"]), "razoes": razoes,
+    det = a.detalhes(con, p) or {}
+    lugar = con.execute("SELECT pais FROM destinos WHERE codigo=? UNION SELECT pais FROM lugares WHERE codigo=?",
+                        (p["destino"], p["destino"])).fetchone()
+    return {**p, "detalhes": det, "cor": catalogo.VISUAL.get(lugar["pais"] if lugar else None, ("#1b2733",))[0],
+            "de": db.nome(con, p["origem"]), "para": db.nome(con, p["destino"]), "razoes": razoes,
             "voo": a.voo_texto(p), "links": a.links(p), "terra": terra, "total": a.total(p, terra), "outra": outra,
             "longa": bool(p.get("minutos") and p["minutos"] >= 24 * 60),
             "queda": round((1 - p["preco"] / comum) * 100) if comum and p["preco"] < comum else None,

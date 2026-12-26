@@ -1,4 +1,5 @@
 """Base com preços SIMULADOS, para ver o painel e o email antes de ter as chaves."""
+import json
 import random
 from datetime import date, timedelta
 
@@ -11,7 +12,7 @@ def criar(caminho=None):
     con = db.abrir(caminho)
     rnd, h = random.Random(7), date.today()
     db.gravar(con, "_demo", True)
-    for t in ("precos", "historico_google", "faixa_google", "terrestre", "avisos", "buscas"):
+    for t in ("detalhes", "precos", "historico_google", "faixa_google", "terrestre", "avisos", "buscas"):
         con.execute(f"DELETE FROM {t}")
     for o, extra in (("GIG", 1.12), ("GRU", 1.0)):
         for d, base in BASE.items():
@@ -28,6 +29,18 @@ def criar(caminho=None):
                                            escalas=rnd.choice([0, 1, 1, 2]), minutos=rnd.randint(560, 1900)))
             con.execute("INSERT INTO faixa_google VALUES(?,?,?,?,?,?,?,?)",
                         (o, d, i, v, int(alvo * .93), int(alvo * 1.12), "typical", db.agora()))
+    p = con.execute("SELECT * FROM precos WHERE origem='GRU' AND destino='LIS' AND dia=?", (db.hoje(),)).fetchone()
+    i, v = date.fromisoformat(p["ida"]), date.fromisoformat(p["volta"])
+    con.execute("INSERT OR REPLACE INTO detalhes VALUES('GRU','LIS',?,?,?,0,?)", (p["ida"], p["volta"], db.agora(), json.dumps({
+        "ida": {"sai": f"{i} 17:45", "chega": f"{i + timedelta(days=1)} 11:50", "minutos": p["minutos"],
+                "voos": ["LATAM LA 8000", "Iberia IB 3110"], "escalas": [{"codigo": "MAD", "minutos": 130, "noite": False}]},
+        "volta": {"sai": f"{v} 12:10", "chega": f"{v} 21:55", "minutos": 825, "voos": ["TAP TP 87"], "escalas": []},
+        "bagagem": ["1 mala de mão inclusa", "1ª mala despachada: R$ 480"],
+        "vendedores": [{"nome": "Agência Exemplo", "preco": p["preco"], "cia": False, "tarifa": None, "bagagem": []},
+                       {"nome": "Companhia Exemplo", "preco": p["preco"] + 212, "cia": True, "tarifa": "Economy Light",
+                        "bagagem": ["1 mala de mão inclusa"]}]}, ensure_ascii=False)))
+    con.execute("DELETE FROM precos WHERE origem='GIG' AND destino='BCN'")
+    con.execute("UPDATE precos SET fonte='aviasales', minutos=NULL, link='https://www.aviasales.com/search/exemplo' WHERE origem='GIG' AND destino='DUB'")
     for de, para in (("RIO", "SAO"), ("SAO", "RIO")):
         for k in range(3):
             con.execute("INSERT OR REPLACE INTO terrestre VALUES(?,?,?,?,?,?)",

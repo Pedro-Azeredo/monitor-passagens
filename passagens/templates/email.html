@@ -4,7 +4,7 @@
 <body style="margin:0;padding:0;background:#e9edf0;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#e9edf0;"><tr><td align="center" style="padding:16px 8px;">
 <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;background:#ffffff;{{ f }}color:#191919;">
-<tr><td style="background:#ffc20e;padding:14px 24px;font-size:18px;font-weight:bold;">
+<tr><td style="background:{{ itens[0].cor if tipo == "aviso" else "#1b2733" }};color:#ffffff;padding:14px 24px;font-size:18px;font-weight:bold;">
 {{ {"aviso":"Preço baixo encontrado","resumo":"Resumo da semana","publicadas":"Promoção publicada","falha":"O monitor precisa de atenção","teste":"Email de teste"}[tipo] }}</td></tr>
 {% if demo %}<tr><td style="padding:10px 24px;background:#191919;color:#ffffff;font-size:14px;">Dados simulados, só para demonstração</td></tr>{% endif %}
 
@@ -15,8 +15,9 @@
   <div style="font-size:42px;line-height:52px;font-weight:bold;">{{ reais(x.preco) }}</div>
   <div style="font-size:16px;line-height:24px;">{% if x.queda %}<b style="color:#006c10;">{{ x.queda }}% abaixo do comum</b> ({{ reais(x.comum) }}). {% endif %}Ida e volta, 1 adulto.</div>
   <div style="font-size:16px;line-height:24px;padding-top:10px;"><b>{{ data(x.ida, True) }} a {{ data(x.volta, True) }}</b>, {{ dias(x.ida, x.volta) }} dias{% if x.voo %}<br>{{ x.voo }}{% endif %}</div>
-  {% if x.longa %}<div style="font-size:15px;line-height:22px;margin-top:8px;"><span style="background:#fff0c2;padding:2px 6px;">Viagem longa: {{ horas(x.minutos) }} só na ida</span></div>{% endif %}
-  {% if x.fonte == "aviasales" %}<div style="font-size:15px;line-height:22px;margin-top:8px;"><span style="background:#fff0c2;padding:2px 6px;">Preço visto por outros usuários há alguns dias, ainda não confirmado. Confira antes de contar com ele.</span></div>{% elif x.fonte != "google" %}<div style="font-size:15px;line-height:22px;margin-top:8px;"><span style="background:#fff0c2;padding:2px 6px;">Preço da lista de promoções do Google, ainda não conferido ao vivo. Confira antes de contar com ele.</span></div>{% endif %}
+  {% if x.detalhes.bagagem %}<div style="font-size:16px;line-height:24px;">Bagagem: {{ x.detalhes.bagagem|join("; ") }}</div>{% endif %}
+  {% if x.longa %}<div style="font-size:15px;line-height:22px;margin-top:8px;"><span style="background:#e9edf0;padding:2px 6px;">Viagem longa: {{ horas(x.minutos) }} só na ida</span></div>{% endif %}
+  {% if x.fonte == "aviasales" %}<div style="font-size:15px;line-height:22px;margin-top:8px;"><span style="background:#e9edf0;padding:2px 6px;">Preço visto por outros usuários há alguns dias, ainda não confirmado. Confira antes de contar com ele.</span></div>{% elif x.fonte != "google" %}<div style="font-size:15px;line-height:22px;margin-top:8px;"><span style="background:#e9edf0;padding:2px 6px;">Preço da lista de promoções do Google, ainda não conferido ao vivo. Confira antes de contar com ele.</span></div>{% endif %}
 </td></tr>
 <tr><td style="padding:22px 16px 0;">
   <div style="font-size:15px;line-height:20px;font-weight:bold;padding:0 8px 6px;">{% if x.da_rota %}Melhor preço da rota a cada dia, nos últimos 30 dias{% else %}Preço desta mesma passagem nos últimos 30 dias{% endif %}</div>
@@ -24,6 +25,7 @@
 </td></tr>
 <tr><td style="padding:16px 24px 0;font-size:16px;line-height:24px;">
   <b>Por que avisei:</b> {{ x.razoes|join("; ") }}.
+  {% if x.detalhes.vendedores %}<div style="padding-top:10px;"><b>Quem vende:</b> {% for v in x.detalhes.vendedores[:3] %}{{ v.nome }} por {{ reais(v.preco) }}{% if not loop.last %}, {% endif %}{% endfor %}.</div>{% endif %}
   {% if x.terra %}
   <div style="padding-top:10px;"><b>Porta a porta: {{ reais(x.total) }}</b><br>
   {% if x.terra.onibus is not none %}Inclui {{ reais(x.terra.onibus) }} de ônibus, ida e volta{% if x.terra.estimado %} (estimativa: ainda não está à venda para essas datas){% endif %}.{% endif %}

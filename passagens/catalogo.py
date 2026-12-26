@@ -82,3 +82,26 @@ def pais_por_nome(nome):
         if n == pais.lower() or n in (o.lower() for o in outros):
             return pais
     return None
+
+
+# Cor (sempre com texto branco por cima, contraste >= 4,5) e bandeira de cada país
+VISUAL = {
+    "Portugal": ("#9f1239", "pt"), "Espanha": ("#b45309", "es"), "Estados Unidos": ("#1d4ed8", "us"),
+    "Irlanda": ("#15803d", "ie"), "Reino Unido": ("#4c1d95", "gb"), "França": ("#0e7490", "fr"),
+    "Itália": ("#3f6212", "it"), "Alemanha": ("#44403c", "de"), "Holanda": ("#c2410c", "nl"),
+    "Suíça": ("#be123c", "ch"), "Canadá": ("#b91c1c", "ca"), "México": ("#047857", "mx"),
+    "Argentina": ("#0369a1", "ar"), "Chile": ("#7c2d12", "cl"), "Uruguai": ("#1e40af", "uy"),
+    "Peru": ("#9d174d", "pe"), "Colômbia": ("#854d0e", "co"), "Japão": ("#be185d", "jp"),
+    "Tailândia": ("#6d28d9", "th"), "Emirados Árabes": ("#065f46", "ae"),
+    "África do Sul": ("#365314", "za"), "Marrocos": ("#881337", "ma"),
+}
+
+CIAS = {
+    "TP": "TAP", "LA": "LATAM", "JJ": "LATAM", "G3": "GOL", "AD": "Azul", "IB": "Iberia", "UX": "Air Europa",
+    "AA": "American", "DL": "Delta", "UA": "United", "B6": "JetBlue", "AF": "Air France", "KL": "KLM",
+    "LH": "Lufthansa", "LX": "SWISS", "BA": "British Airways", "VS": "Virgin Atlantic", "AZ": "ITA Airways",
+    "EI": "Aer Lingus", "CM": "Copa", "AV": "Avianca", "AM": "Aeromexico", "AC": "Air Canada", "TK": "Turkish",
+    "EK": "Emirates", "QR": "Qatar", "ET": "Ethiopian", "AT": "Royal Air Maroc", "AR": "Aerolíneas Argentinas",
+    "H2": "SKY", "JA": "JetSMART", "SN": "Brussels", "OS": "Austrian", "SK": "SAS", "MS": "EgyptAir",
+    "DT": "TAAG", "SA": "South African", "FR": "Ryanair", "VY": "Vueling", "U2": "easyJet",
+}
